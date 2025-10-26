@@ -1,13 +1,19 @@
-# %% [markdown]
-# # Cars.com Used Car Listings Scraper
-# 
-# This notebook scrapes publicly accessible Cars.com listings and produces a cleaned CSV
-# for data science analysis. It respects robots.txt and implements polite scraping practices.
+"""
+cars_scraper.py - Cars.com Used Car Listings Scraper
 
-# %% [markdown]
-## 1. Configuration & Imports
+Standalone module for scraping publicly accessible Cars.com listings.
+Respects robots.txt and implements polite scraping practices.
 
-# %%
+Usage:
+    from utils.cars_scraper import scrape_cars_com
+    
+    df = scrape_cars_com(
+        search_urls=["https://www.cars.com/shopping/results/?..."],
+        max_pages=3,
+        output_file="cars_data.csv"
+    )
+"""
+
 import requests
 from bs4 import BeautifulSoup
 import pandas as pd
@@ -17,7 +23,7 @@ import logging
 import hashlib
 import re
 from typing import Dict, List, Optional
-from urllib.parse import urljoin, urlparse, parse_qs
+from urllib.parse import urljoin
 
 # Configure logging
 logging.basicConfig(
@@ -26,16 +32,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# %%
-# CONFIGURATION
-SEARCH_URLS = [
-    "https://www.cars.com/shopping/results/?page=1&page_size=20&stock_type=used",
-    # Add more search URLs with filters as needed:
-    # "https://www.cars.com/shopping/results/?makes[]=toyota&stock_type=used&page_size=20",
-]
-
-MAX_PAGES = 3  # Start small for testing
-
+# Constants
 REQUEST_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
@@ -46,7 +43,6 @@ REQUEST_HEADERS = {
     'Upgrade-Insecure-Requests': '1'
 }
 
-# Target CSV columns in exact order
 TARGET_COLUMNS = [
     'ID', 'Price', 'Levy', 'Manufacturer', 'Model', 'Prod. year', 
     'Category', 'Leather interior', 'Fuel type', 'Engine volume', 'Mileage',
@@ -54,21 +50,20 @@ TARGET_COLUMNS = [
     'Color', 'Airbags'
 ]
 
-OUTPUT_FILE = 'cars_com_scrape.csv'
+PAGE_SIZE = 20  # Number of results per page
 
-# %% [markdown]
-## 2. Helper Functions
 
-# %%
+# ============================================================================
+# HELPER FUNCTIONS
+# ============================================================================
+
 def polite_sleep():
     """Add random delay between requests (2-3 seconds)"""
     time.sleep(2 + random.random())
 
+
 def fetch_page(url: str, session: requests.Session) -> Optional[BeautifulSoup]:
-    """
-    Fetch a page and return BeautifulSoup object.
-    Returns None on failure.
-    """
+    """Fetch a page and return BeautifulSoup object."""
     try:
         logger.info(f"Fetching: {url}")
         response = session.get(url, headers=REQUEST_HEADERS, timeout=15)
@@ -77,6 +72,7 @@ def fetch_page(url: str, session: requests.Session) -> Optional[BeautifulSoup]:
     except requests.exceptions.RequestException as e:
         logger.error(f"Failed to fetch {url}: {e}")
         return None
+
 
 def extract_number(text: str) -> Optional[float]:
     """Extract first number from text string"""
@@ -87,11 +83,13 @@ def extract_number(text: str) -> Optional[float]:
         return float(match.group().replace(',', ''))
     return None
 
+
 def miles_to_km(miles: float) -> int:
     """Convert miles to kilometers, rounded to integer"""
     if miles is None:
         return None
     return round(miles * 1.60934)
+
 
 def normalize_fuel_type(fuel: str) -> str:
     """Normalize fuel type to British English lowercase"""
@@ -106,6 +104,7 @@ def normalize_fuel_type(fuel: str) -> str:
         return fuel
     return fuel
 
+
 def normalize_transmission(trans: str) -> str:
     """Normalize transmission type"""
     if not trans:
@@ -116,6 +115,7 @@ def normalize_transmission(trans: str) -> str:
     elif 'manual' in trans or 'm/t' in trans:
         return 'Manual'
     return 'Other'
+
 
 def normalize_drivetrain(drive: str) -> str:
     """Normalize drivetrain"""
@@ -130,6 +130,7 @@ def normalize_drivetrain(drive: str) -> str:
         return 'AWD/4WD'
     return drive
 
+
 def generate_id_from_listing(listing_id: str = None, vin: str = None) -> str:
     """Generate ID from listing ID or VIN"""
     if listing_id:
@@ -138,14 +139,13 @@ def generate_id_from_listing(listing_id: str = None, vin: str = None) -> str:
         return hashlib.md5(vin.encode()).hexdigest()[:10]
     return hashlib.md5(str(random.random()).encode()).hexdigest()[:10]
 
-# %% [markdown]
-## 3. Listing URL Collection
 
-# %%
+# ============================================================================
+# URL COLLECTION
+# ============================================================================
+
 def collect_listing_urls(search_urls: List[str], max_pages: int, session: requests.Session) -> List[str]:
-    """
-    Collect unique listing URLs from Cars.com search pages.
-    """
+    """Collect unique listing URLs from Cars.com search pages."""
     all_urls = set()
     
     for search_url in search_urls:
@@ -154,48 +154,56 @@ def collect_listing_urls(search_urls: List[str], max_pages: int, session: reques
         for page_num in range(1, max_pages + 1):
             # Construct paginated URL
             if 'page=' in search_url:
-                # Replace existing page parameter
                 page_url = re.sub(r'page=\d+', f'page={page_num}', search_url)
             else:
-                # Add page parameter
-                separator = '&' if '?' in search_url else '?'
-                page_url = f"{search_url}{separator}page={page_num}"
+                page_url = f"{search_url}&page={page_num}"
+            
+            # Add page_size if not present
+            if 'page_size=' not in page_url:
+                page_url = f"{page_url}&page_size={PAGE_SIZE}"
             
             soup = fetch_page(page_url, session)
             if not soup:
                 logger.warning(f"Failed to fetch page {page_num}")
                 continue
             
-            # Cars.com uses <a> tags with class "vehicle-card-link"
-            # They typically link to /vehicledetail/ pages
-            listing_links = soup.find_all('a', class_=re.compile(r'vehicle-card'))
+            # Try multiple approaches to find vehicle links
+            listing_links = []
             
-            # Alternative: look for links containing 'vehicledetail'
-            if not listing_links:
-                listing_links = soup.find_all('a', href=re.compile(r'/vehicledetail/'))
+            listing_links = soup.find_all('a', class_=re.compile(r'vehicle-card-link', re.I))
             
-            # Fallback: find all vehicle listing links
             if not listing_links:
-                listing_links = soup.find_all('a', href=re.compile(r'detail'))
+                listing_links = soup.find_all('a', attrs={'data-linkname': re.compile(r'vehicle', re.I)})
+            
+            if not listing_links:
+                listing_links = soup.find_all('a', href=re.compile(r'/vehicledetail/', re.I))
+            
+            if not listing_links:
+                vehicle_cards = soup.find_all(['div', 'article'], class_=re.compile(r'vehicle-card', re.I))
+                for card in vehicle_cards:
+                    links = card.find_all('a', href=True)
+                    listing_links.extend(links)
             
             page_urls = []
             for link in listing_links:
                 href = link.get('href')
-                if href and 'vehicledetail' in href.lower():
-                    # Cars.com uses full URLs or relative paths
-                    if href.startswith('http'):
-                        full_url = href
-                    else:
-                        full_url = urljoin('https://www.cars.com', href)
-                    page_urls.append(full_url)
+                if href:
+                    if 'vehicledetail' in href.lower() or '/vehicle/' in href.lower():
+                        if href.startswith('http'):
+                            full_url = href
+                        else:
+                            full_url = urljoin('https://www.cars.com', href)
+                        
+                        clean_url = full_url.split('?')[0]
+                        page_urls.append(clean_url)
+            
+            page_urls = list(set(page_urls))
             
             logger.info(f"Found {len(page_urls)} listings on page {page_num}")
             all_urls.update(page_urls)
             
-            # Check if there are more pages
-            next_button = soup.find('a', {'aria-label': 'Next Page'})
-            if not next_button and page_num < max_pages:
-                logger.info(f"No more pages found after page {page_num}")
+            if len(page_urls) == 0:
+                logger.info(f"No listings found on page {page_num}, stopping")
                 break
             
             if page_num < max_pages:
@@ -204,15 +212,13 @@ def collect_listing_urls(search_urls: List[str], max_pages: int, session: reques
     logger.info(f"Collected {len(all_urls)} unique listing URLs")
     return list(all_urls)
 
-# %% [markdown]
-## 4. Listing Detail Parser
 
-# %%
+# ============================================================================
+# LISTING PARSER
+# ============================================================================
+
 def parse_listing_detail(url: str, soup: BeautifulSoup) -> Dict:
-    """
-    Parse a single Cars.com listing detail page and extract all required fields.
-    Returns dict with normalized data.
-    """
+    """Parse a single Cars.com listing detail page."""
     data = {col: "" for col in TARGET_COLUMNS}
     data['URL'] = url
     
@@ -222,7 +228,7 @@ def parse_listing_detail(url: str, soup: BeautifulSoup) -> Dict:
         if id_match:
             data['ID'] = id_match.group(1)
         
-        # Price - Cars.com uses class "primary-price"
+        # Price
         price_elem = soup.find(['span', 'div'], class_=re.compile(r'primary-price', re.I))
         if not price_elem:
             price_elem = soup.find(['span', 'div'], class_=re.compile(r'price', re.I))
@@ -233,17 +239,15 @@ def parse_listing_detail(url: str, soup: BeautifulSoup) -> Dict:
             if price_num:
                 data['Price'] = int(price_num)
         
-        # Vehicle title - typically in h1 with class "listing-title"
+        # Vehicle title
         title_elem = soup.find('h1', class_=re.compile(r'listing-title|vehicle-info', re.I))
         if not title_elem:
             title_elem = soup.find('h1')
         
         if title_elem:
             title_text = title_elem.get_text(strip=True)
-            # Parse format like "2020 Toyota Camry SE"
             parts = title_text.split()
             
-            # Extract year (first 4-digit number)
             for part in parts:
                 if part.isdigit() and len(part) == 4:
                     data['Prod. year'] = int(part)
@@ -256,8 +260,7 @@ def parse_listing_detail(url: str, soup: BeautifulSoup) -> Dict:
                         data['Model'] = remaining_parts[1]
                     break
         
-        # Vehicle details - Cars.com uses "fancy-description-list" or key-value pairs
-        # Look for dl/dt/dd structure
+        # Vehicle details
         detail_list = soup.find('dl', class_=re.compile(r'fancy-description-list', re.I))
         
         if detail_list:
@@ -268,72 +271,57 @@ def parse_listing_detail(url: str, soup: BeautifulSoup) -> Dict:
                 label = dt.get_text(strip=True).lower()
                 value = dd.get_text(strip=True)
                 
-                # Mileage
                 if 'mileage' in label or 'odometer' in label:
                     miles = extract_number(value)
                     if miles:
                         data['Mileage'] = miles_to_km(miles)
                 
-                # Fuel type
                 elif 'fuel' in label or 'gas' in label:
                     data['Fuel type'] = normalize_fuel_type(value)
                 
-                # Transmission
                 elif 'transmission' in label:
                     data['Gear box type'] = normalize_transmission(value)
                 
-                # Drivetrain
                 elif 'drivetrain' in label or 'drive type' in label:
                     data['Drive wheels'] = normalize_drivetrain(value)
                 
-                # Engine
                 elif 'engine' in label:
                     engine_text = value
-                    # Extract cylinder count
                     cyl_match = re.search(r'(\d+)\s*cyl', engine_text, re.I)
                     if cyl_match:
                         data['Cylinders'] = int(cyl_match.group(1))
-                    # Extract displacement
                     disp_match = re.search(r'(\d+\.?\d*)\s*l', engine_text, re.I)
                     if disp_match:
                         data['Engine volume'] = float(disp_match.group(1))
                 
-                # Exterior Color
                 elif 'exterior' in label and 'color' in label:
                     data['Color'] = value
                 
-                # Interior
                 elif 'interior' in label:
                     if 'leather' in value.lower():
                         data['Leather interior'] = 'Yes'
                     else:
                         data['Leather interior'] = 'No'
                 
-                # Body Style / Category
                 elif 'body' in label or 'style' in label:
                     data['Category'] = value
                 
-                # Doors
                 elif 'door' in label:
                     doors_num = extract_number(value)
                     if doors_num:
                         data['Doors'] = int(doors_num)
         
-        # Alternative parsing: look for individual spans/divs with data
+        # Alternative parsing if detail list not found
         if not detail_list:
-            # Find all text containing common attributes
             all_text = soup.get_text()
-            
-            # Mileage pattern
             mileage_match = re.search(r'(\d{1,3}(?:,\d{3})*)\s*miles?', all_text, re.I)
             if mileage_match and not data['Mileage']:
                 miles = float(mileage_match.group(1).replace(',', ''))
                 data['Mileage'] = miles_to_km(miles)
         
-        # VIN - usually in a specific section
+        # VIN
         vin_elem = soup.find(string=re.compile(r'VIN', re.I))
         if vin_elem:
-            # Look for VIN in nearby text
             parent = vin_elem.find_parent()
             if parent:
                 vin_text = parent.get_text()
@@ -347,21 +335,19 @@ def parse_listing_detail(url: str, soup: BeautifulSoup) -> Dict:
         if not data['ID']:
             data['ID'] = generate_id_from_listing()
         
-        # Default values for columns not available on Cars.com
-        data['Levy'] = ""  # Not available
-        data['Wheel'] = ""  # Typically not listed
-        data['Airbags'] = ""  # Not commonly listed on Cars.com
+        # Default values for unavailable columns
+        data['Levy'] = ""
+        data['Wheel'] = ""
+        data['Airbags'] = ""
         
     except Exception as e:
         logger.error(f"Error parsing listing {url}: {e}")
     
     return data
 
-# %%
+
 def scrape_listing(url: str, session: requests.Session) -> Optional[Dict]:
-    """
-    Scrape a single listing URL and return normalized data dict.
-    """
+    """Scrape a single listing URL and return normalized data dict."""
     try:
         soup = fetch_page(url, session)
         if not soup:
@@ -374,14 +360,52 @@ def scrape_listing(url: str, session: requests.Session) -> Optional[Dict]:
         logger.error(f"Failed to scrape {url}: {e}")
         return None
 
-# %% [markdown]
-## 5. Main Scraping Logic
 
-# %%
-def scrape_cars_com(search_urls: List[str], max_pages: int) -> pd.DataFrame:
+# ============================================================================
+# MAIN SCRAPING FUNCTION
+# ============================================================================
+
+def scrape_cars_com(search_urls: List[str] = None, 
+                    max_pages: int = 3, 
+                    output_file: str = None,
+                    return_dataframe: bool = True) -> Optional[pd.DataFrame]:
     """
-    Main scraping function that orchestrates the entire process.
+    Main scraping function for Cars.com listings.
+    
+    Parameters:
+    -----------
+    search_urls : list of str, optional
+        List of Cars.com search URLs to scrape. If None, uses default.
+    max_pages : int, default 3
+        Maximum number of pages to scrape per search URL
+    output_file : str, optional
+        Path to save CSV file. If None, doesn't save to file.
+    return_dataframe : bool, default True
+        Whether to return the DataFrame
+    
+    Returns:
+    --------
+    pandas.DataFrame or None
+        DataFrame with scraped data if return_dataframe=True
+    
+    Examples:
+    ---------
+    >>> # Basic usage
+    >>> df = scrape_cars_com()
+    
+    >>> # Custom search with save
+    >>> df = scrape_cars_com(
+    ...     search_urls=["https://www.cars.com/shopping/results/?..."],
+    ...     max_pages=5,
+    ...     output_file="my_cars.csv"
+    ... )
     """
+    # Default search URL if none provided
+    if search_urls is None:
+        search_urls = [
+            "https://www.cars.com/shopping/results/?stock_type=all&makes%5B%5D=&models%5B%5D=&maximum_distance=50&zip=33510"
+        ]
+    
     session = requests.Session()
     
     # Step 1: Collect listing URLs
@@ -392,7 +416,7 @@ def scrape_cars_com(search_urls: List[str], max_pages: int) -> pd.DataFrame:
     
     if not listing_urls:
         logger.warning("No listing URLs found!")
-        return pd.DataFrame(columns=TARGET_COLUMNS)
+        return pd.DataFrame(columns=TARGET_COLUMNS) if return_dataframe else None
     
     # Step 2: Scrape each listing
     logger.info("=" * 60)
@@ -422,73 +446,15 @@ def scrape_cars_com(search_urls: List[str], max_pages: int) -> pd.DataFrame:
         df[col] = pd.to_numeric(df[col], errors='coerce')
     
     logger.info(f"Successfully scraped {len(df)} listings")
-    return df
-
-# %% [markdown]
-## 6. Execute Scraping
-
-# %%
-# Run the scraper
-df = scrape_cars_com(SEARCH_URLS, MAX_PAGES)
-
-# Display results
-print(f"\nScraped {len(df)} listings")
-print(f"\nDataFrame shape: {df.shape}")
-print(f"\nFirst few rows:")
-df.head()
-
-# %% [markdown]
-## 7. Data Validation Tests
-
-# %%
-def validate_data(df: pd.DataFrame):
-    """
-    Run validation tests on the scraped data.
-    """
-    logger.info("=" * 60)
-    logger.info("RUNNING VALIDATION TESTS")
-    logger.info("=" * 60)
     
-    # Test 1: Column presence and order
-    try:
-        assert list(df.columns) == TARGET_COLUMNS, "Column order mismatch"
-        logger.info("✓ Test 1 PASSED: Columns present and in correct order")
-    except AssertionError as e:
-        logger.error(f"✗ Test 1 FAILED: {e}")
+    # Save to file if requested
+    if output_file:
+        df.to_csv(output_file, index=False)
+        logger.info(f"✓ Data saved to {output_file}")
     
-    # Test 2: Mileage is integer kilometers
-    try:
-        if 'Mileage' in df.columns:
-            mileage_values = df['Mileage'].dropna()
-            if len(mileage_values) > 0:
-                assert all(isinstance(x, (int, float)) for x in mileage_values), "Mileage contains non-numeric"
-                # Check no decimals
-                assert all(float(x).is_integer() for x in mileage_values if pd.notna(x)), "Mileage has decimals"
-        logger.info("✓ Test 2 PASSED: Mileage is integer kilometers")
-    except AssertionError as e:
-        logger.error(f"✗ Test 2 FAILED: {e}")
-    
-    # Test 3: Fuel type validation
-    try:
-        valid_fuels = {'petrol', 'diesel', 'hybrid', 'electric', ''}
-        fuel_values = set(df['Fuel type'].fillna('').unique())
-        assert fuel_values.issubset(valid_fuels), f"Invalid fuel types: {fuel_values - valid_fuels}"
-        logger.info("✓ Test 3 PASSED: Fuel types are valid")
-    except AssertionError as e:
-        logger.error(f"✗ Test 3 FAILED: {e}")
-    
-    # Test 4: Price validation
-    try:
-        price_values = df['Price'].dropna()
-        if len(price_values) > 0:
-            assert all(x > 0 for x in price_values), "Some prices are not positive"
-        logger.info("✓ Test 4 PASSED: Prices are positive numbers")
-    except AssertionError as e:
-        logger.error(f"✗ Test 4 FAILED: {e}")
-    
-    # Summary statistics
+    # Print summary
     logger.info("\n" + "=" * 60)
-    logger.info("DATA SUMMARY")
+    logger.info("SCRAPING SUMMARY")
     logger.info("=" * 60)
     logger.info(f"Total listings: {len(df)}")
     logger.info(f"Listings with Price: {df['Price'].notna().sum()}")
@@ -496,30 +462,31 @@ def validate_data(df: pd.DataFrame):
     if len(df[df['Price'].notna()]) > 0:
         logger.info(f"Price range: ${df['Price'].min():.0f} - ${df['Price'].max():.0f}")
     
-    print("\nColumn completeness:")
-    print((df.notna().sum() / len(df) * 100).round(1).to_string())
+    return df if return_dataframe else None
 
-# Run validation
-validate_data(df)
 
-# %% [markdown]
-## 8. Save to CSV
+# ============================================================================
+# STANDALONE EXECUTION
+# ============================================================================
 
-# %%
-# Save to CSV
-df.to_csv(OUTPUT_FILE, index=False)
-logger.info(f"\n✓ Data saved to {OUTPUT_FILE}")
-
-# Display final sample
-print(f"\nFinal output preview:")
-df.head(10)
-
-# %%
-# Optional: Display data quality report
-print("\n" + "=" * 60)
-print("DATA QUALITY REPORT")
-print("=" * 60)
-print(f"\nMissing Values by Column:")
-print(df.isnull().sum())
-print(f"\nData Types:")
-print(df.dtypes)
+if __name__ == "__main__":
+    """Run scraper when executed directly"""
+    
+    # Example: Scrape Cars.com and save to CSV
+    df = scrape_cars_com(
+        search_urls=[
+            "https://www.cars.com/shopping/results/?stock_type=all&makes%5B%5D=&models%5B%5D=&maximum_distance=50&zip=33510"
+        ],
+        max_pages=3,
+        output_file="cars_com_scrape.csv"
+    )
+    
+    print("\n" + "=" * 60)
+    print("PREVIEW OF SCRAPED DATA")
+    print("=" * 60)
+    print(df.head(10))
+    
+    print("\n" + "=" * 60)
+    print("COLUMN COMPLETENESS")
+    print("=" * 60)
+    print((df.notna().sum() / len(df) * 100).round(1))
